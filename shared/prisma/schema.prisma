@@ -1,0 +1,222 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum OrgRole {
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+enum QueueRetryType {
+  FIXED
+  LINEAR
+  EXPONENTIAL
+}
+
+enum JobStatus {
+  WAITING
+  QUEUED
+  SCHEDULED
+  CLAIMED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum ExecutionStatus {
+  COMPLETED
+  FAILED
+}
+
+enum JobLogLevel {
+  INFO
+  WARN
+  ERROR
+}
+
+enum WorkerStatus {
+  ONLINE
+  OFFLINE
+}
+
+model User {
+  id            String               @id @default(uuid())
+  email         String               @unique
+  passwordHash  String
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+  organizations OrganizationMember[]
+}
+
+model Organization {
+  id        String               @id @default(uuid())
+  name      String
+  createdAt DateTime             @default(now())
+  updatedAt DateTime             @updatedAt
+  members   OrganizationMember[]
+  projects  Project[]
+}
+
+model OrganizationMember {
+  userId         String
+  organizationId String
+  role           OrgRole      @default(MEMBER)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, organizationId])
+  @@index([organizationId, role])
+}
+
+model Project {
+  id             String       @id @default(uuid())
+  organizationId String
+  name           String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  queues         Queue[]
+
+  @@index([organizationId])
+}
+
+model Queue {
+  id               String            @id @default(uuid())
+  projectId        String
+  name             String
+  priority         Int               @default(0)
+  concurrencyLimit Int               @default(10)
+  isPaused         Boolean           @default(false)
+  retryPolicy      Json              // { type, backoffBase }
+  shardKey         String            @default("default")
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  project          Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  jobs             Job[]
+  deadLetterJobs   DeadLetterQueue[]
+  scheduledJobs    ScheduledJob[]
+
+  @@unique([projectId, name])
+  @@index([projectId, isPaused, priority])
+}
+
+model Job {
+  id             String         @id @default(uuid())
+  queueId        String
+  name           String
+  payload        Json
+  status         JobStatus
+  priority       Int            @default(0)
+  maxRetries     Int            @default(3)
+  retryCount     Int            @default(0)
+  idempotencyKey String?        @unique // Prevents duplicate job creation
+  runAt          DateTime       @default(now())
+  claimedAt      DateTime?
+  claimedBy      String?        // workerId
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  completedAt    DateTime?
+  webhookUrl     String?
+  queue          Queue          @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  worker         Worker?        @relation(fields: [claimedBy], references: [id], onDelete: SetNull)
+  executions     JobExecution[]
+  logs           JobLog[]
+  deadLetterEntry DeadLetterQueue?
+
+  dependencies   Job[] @relation("JobDependencies")
+  dependentJobs  Job[] @relation("JobDependencies")
+
+  @@index([status, runAt])
+  @@index([queueId, status, priority, runAt])
+  @@index([claimedBy])
+}
+
+model JobExecution {
+  id           String    @id @default(uuid())
+  jobId        String
+  workerId     String
+  status       ExecutionStatus
+  errorMessage String?
+  startedAt    DateTime  @default(now())
+  completedAt  DateTime?
+  job          Job       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@index([workerId])
+}
+
+// Separate log entries for granular observability
+model JobLog {
+  id        String   @id @default(uuid())
+  jobId     String
+  level     JobLogLevel
+  message   String
+  metadata  Json?
+  createdAt DateTime @default(now())
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+}
+
+model Worker {
+  id              String            @id @default(uuid())
+  hostname        String            @default("unknown")
+  queueIds        Json              @default("[]")
+  status          WorkerStatus
+  lastHeartbeatAt DateTime          @default(now())
+  createdAt       DateTime          @default(now())
+  heartbeats      WorkerHeartbeat[]
+  jobs            Job[]
+
+  @@index([status, lastHeartbeatAt])
+}
+
+// Dedicated heartbeat history table for observability
+model WorkerHeartbeat {
+  id        String   @id @default(uuid())
+  workerId  String
+  timestamp DateTime @default(now())
+  worker    Worker   @relation(fields: [workerId], references: [id], onDelete: Cascade)
+
+  @@index([workerId, timestamp])
+}
+
+// Recurring/cron job definitions
+model ScheduledJob {
+  id             String    @id @default(uuid())
+  queueId        String
+  name           String
+  payload        Json
+  cronExpression String    // Standard 5-field cron expression
+  maxRetries     Int       @default(3)
+  priority       Int       @default(0)
+  isActive       Boolean   @default(true)
+  lastRunAt      DateTime?
+  nextRunAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  queue          Queue     @relation(fields: [queueId], references: [id], onDelete: Cascade)
+
+  @@index([isActive, nextRunAt])
+  @@index([queueId, isActive])
+}
+
+model DeadLetterQueue {
+  id            String   @id @default(uuid())
+  jobId         String   @unique
+  queueId       String
+  failureReason String
+  failedAt      DateTime @default(now())
+  payload       Json
+  job           Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  queue         Queue    @relation(fields: [queueId], references: [id], onDelete: Cascade)
+
+  @@index([queueId])
+}

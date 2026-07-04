@@ -1,0 +1,32 @@
+{
+  "name": "distributed-job-scheduler",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "api",
+    "worker",
+    "shared",
+    "frontend"
+  ],
+  "scripts": {
+    "start:api": "npm run dev -w api",
+    "start:worker": "npm run dev -w worker",
+    "start:frontend": "npm run dev -w frontend",
+    "build:shared": "npm run build -w shared",
+    "build:api": "tsc -b api",
+    "build:worker": "tsc -b worker",
+    "build": "npm run build:api && npm run build:worker",
+    "start:prod:api": "node api/dist/index.js",
+    "start:prod:worker": "node worker/dist/index.js",
+    "db:push": "npx prisma db push --schema=shared/prisma/schema.prisma",
+    "db:generate": "npx prisma generate --schema=shared/prisma/schema.prisma",
+    "test:worker": "node --test -r ts-node/register worker/src/utils.test.ts worker/src/cron.test.ts",
+    "test:api": "node --test -r ts-node/register tests/api.test.ts"
+  },
+  "devDependencies": {
+    "@prisma/client": "^5.0.0",
+    "prisma": "^5.0.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.9.3"
+  }
+}
